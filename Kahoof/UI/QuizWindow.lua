@@ -378,10 +378,10 @@ local function Build()
     dark:SetColorTexture(0, 0, 0, 0.92)
     local ct = cover:CreateFontString(nil, "OVERLAY", "GameFontNormalHuge")
     ct:SetPoint("CENTER", cover, "CENTER", 0, 20)
-    ct:SetText(L["QW_PAUSED"])
     local cs = cover:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     cs:SetPoint("TOP", ct, "BOTTOM", 0, -10)
-    cs:SetText(L["QW_PAUSED_SUB"])
+    cs:SetWidth(420)
+    cover._title, cover._sub = ct, cs   -- "Paused by host" or "Waiting for the host" (ALL-91)
     cover:Hide()
     BuildRunButton()
     win:HookScript("OnShow", function()
@@ -427,7 +427,14 @@ function QuizUI.Refresh()
         shown._fade:Stop()
         shown._fade:Play()
     end
-    cover:SetShown(KHF.Session.Held(ps, "pause") and not Done(ps))
+    local paused, busy = KHF.Session.Held(ps, "pause"), ps.hostBusy
+    if (paused or busy) and not Done(ps) then
+        cover._title:SetText(L[paused and "QW_PAUSED" or "QW_HOST_BUSY"])
+        cover._sub:SetText(L[paused and "QW_PAUSED_SUB" or "QW_HOST_BUSY_SUB"])
+        cover:Show()
+    else
+        cover:Hide()
+    end
     UpdateBar(ps)
 end
 

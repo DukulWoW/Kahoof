@@ -50,7 +50,8 @@ end
 
 -- Ticks belong to one question of one session
 local function SyncTicks(s)
-    local key = tostring(s.id) .. ":" .. tostring(s.qi)
+    -- s.q is a new table each time a question is shown, a Redo too (ALL-95)
+    local key = tostring(s.id) .. ":" .. tostring(s.qi) .. ":" .. tostring(s.q)
     if key ~= tickKey then
         wipe(ticks)
         tickKey = key

@@ -66,6 +66,10 @@ function Player.Get() return session end
 
 Player.JOIN_WAIT = 5   -- seconds without a word from the host: "No answer"
 Player.HOST_LOST = 30  -- seconds without a word from the host mid-quiz: lost (S10)
+-- ... unless the host is still in your group and online: then locked down (an
+-- encounter, a key, a PvP match) and holding the quiz: "Waiting for the host"
+-- up to this long, the rejoin window (ALL-91, 2026-12-09)
+Player.HOST_BUSY = 600
 
 function Player.Expect(id, host, loopback, watch)
     expect = { id = id, host = host, loopback = loopback and true or false, watch = watch and true or false }
@@ -109,7 +113,7 @@ end
 -- Not while paused or locked down (S10)
 function Player.CanAnswer(s)
     return (s and not s.watch and s.state == "ANSWERING" and s.q and not s.my
-            and not S.Held(s) and not s.locked) and true or false
+            and not S.Held(s) and not s.locked and not s.hostBusy) and true or false
 end
 
 function Player.Answer(picks)
@@ -315,7 +319,16 @@ end
 -- The host-lost watch (S10), on the beat
 function Player.Watch(s)
     if s.locked or not Live(s) then return end
-    if S.Now() - (s.lastHeard or 0) > Player.HOST_LOST then End(s, "hostlost") end
+    local quiet = S.Now() - (s.lastHeard or 0)
+    if quiet <= Player.HOST_LOST then return end
+    if quiet <= Player.HOST_BUSY and KHF.Channels.InGroupOnline(s.host) then
+        if not s.hostBusy then
+            s.hostBusy = true
+            KHF.SendMessage("QuizPaused", s)   -- the quiz window's cover
+        end
+        return
+    end
+    End(s, "hostlost")
 end
 
 --------------------------------------------------------------------------------
@@ -390,6 +403,10 @@ function Player.OnMessage(m)
     if not s or m.sid ~= s.id or m.sender ~= s.host then return end
     if not Live(s) then return end
     s.lastHeard = S.Now()
+    if s.hostBusy then
+        s.hostBusy = nil   -- the host is back (ALL-91)
+        KHF.SendMessage("QuizPaused", s)
+    end
     local h = (s.prestart and LH or H)[m.type]
     if h then h(s, m) end
 end

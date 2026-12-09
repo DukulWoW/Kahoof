@@ -23,6 +23,7 @@
 --   Roster.EndCheck(r)              ends the check; the marks stay as they are
 --   Roster.SetReady(r, key, on)     -> true when the mark changed
 --   Roster.Dirty(r)                 -> true when a ROSTER is owed
+--   Roster.Touch(r)                 -> the whole list is owed again (ALL-94)
 --   Roster.Flush(r)                 -> full (1 / 0), rows: what the ROSTER carries
 --   Roster.Rows(r)                  -> every row (the full list)
 --   Roster.Apply(list, full, rows)  the player's side: -> the new list, or nil
@@ -109,6 +110,12 @@ function Roster.SetReady(r, key, on)
 end
 
 function Roster.Dirty(r) return next(r.changed) ~= nil end
+
+-- The whole list again at the next Flush (a ROSTER lost to a lockdown, ALL-94)
+function Roster.Touch(r)
+    r.added = true
+    r.changed[1] = true   -- any key: Dirty; a full Flush sends every slot
+end
 
 local function Row(r, slot)
     local p = r.bySlot[slot]

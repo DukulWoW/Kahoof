@@ -97,6 +97,7 @@ for t = 2, 10 do READ_OK[t] = true end
 local BOARD_OK = { [0] = true, [1] = true, [5] = true }
 
 local session   -- one hosted quiz at a time
+local lastEnded -- the last session that sent FINAL or CANCEL (resent after a lockdown, ALL-92)
 
 function Host.Get() return session end
 
@@ -186,6 +187,18 @@ local function Go(s, qi)
     KHF.SendMessage("QuestionShown", s, s.cur)
 end
 
+-- GO only once its question has gone out: the host's clock starts at GO, so a
+-- GO stuck behind a long START or Q would cost players answer time. Waits for
+-- the drain (OnQueueEmpty), a lockdown or a pause, as Next does (ALL-93).
+local function GoWhenSent(s, qi)
+    if S.Held(s) or (not s.loopback and (Channels.Locked() or Comms.Backlog() > 0)) then
+        s.goOwed = qi
+        return
+    end
+    s.goOwed = nil
+    Go(s, qi)
+end
+
 --------------------------------------------------------------------------------
 -- ANSWERS IN
 --------------------------------------------------------------------------------
@@ -223,7 +236,9 @@ function Host.RecordAnswer(slot, qid, picks)
     local n, total = CountIn(s)
     KHF.SendMessage("AnswerCount", s, n, total)
     if n >= total then
-        Close(s, false)   -- everyone answered: no point waiting out the clock
+        -- everyone answered: no point waiting out the clock; while paused the
+        -- question closes on Resume, a pause ends only by the host (ALL-90)
+        if S.Held(s, "pause") then s.closeOwed = true else Close(s, false) end
     elseif not s.hold and S.Now() - s.lastIn >= Host.IN_EVERY then
         SendIn(s)
     end
@@ -238,7 +253,9 @@ local function PlayerLeft(s, slot)
     KHF.SendMessage("PlayersChanged", s)
     if s.state == "ANSWERING" and not S.Held(s, "lock") then
         local n, total = CountIn(s)
-        if n >= total then Close(s, false) end
+        if n >= total then
+            if S.Held(s, "pause") then s.closeOwed = true else Close(s, false) end   -- ALL-90
+        end
     end
 end
 
@@ -301,6 +318,7 @@ end
 -- Scoring.Share, right minus wrong ticks. "correct" in the stats and the tie
 -- break time count full marks only.
 Close = function(s, void)
+    s.closeOwed = nil   -- ALL-90
     if s.state ~= "ANSWERING" and s.state ~= "READING" then return end
     S.StopTimer(s)
     s.voidOwed = nil
@@ -373,7 +391,9 @@ local function Final(s)
         rows[slot] = { slot = slot, total = p.total, correct = p.correct, answered = p.answered,
                        played = p.played, tsum = p.tsum, ctime = p.ctime }
     end
-    Comms.ToAudience(s, "FINAL", { played = s.closed, rows = rows })
+    s.out.FINAL = { played = s.closed, rows = rows }   -- sent again after a lockdown (ALL-92)
+    Comms.ToAudience(s, "FINAL", s.out.FINAL)
+    lastEnded = s
     local ranks, order = Ranked(s)
     s.final = { played = s.closed, rows = rows, ranks = ranks, order = order }
     S.SetState(s, "FINAL")
@@ -416,7 +436,7 @@ local function Begin(s, players)
                     mode = (s.opts.pick == "one") and 1 or 2, roster = roster }
     Comms.ToAudience(s, "START", s.out.START)
     Prepare(s, 1)
-    S.SetState(s, "STARTING", { after = S.START_DELAY, fn = function() Go(s, 1) end })
+    S.SetState(s, "STARTING", { after = S.START_DELAY, fn = function() GoWhenSent(s, 1) end })
     if not s.loopback then S.StartBeat(s, S.BEAT, Host.Beat) end
 end
 
@@ -679,7 +699,9 @@ function Host.Redo()
     s.closed, s.shownRanks, s.undo, s.nextOwed = u.closed, u.shownRanks, nil, nil
     s.reveal, s.board = nil, nil
     Prepare(s, s.qi)   -- the pre-sent next question is dropped; Close sends it again
-    Go(s, s.qi)
+    -- "Get ready" until the question is out, then GO (ALL-93)
+    S.SetState(s, "STARTING")
+    GoWhenSent(s, s.qi)
     return true
 end
 
@@ -709,6 +731,7 @@ function Host.Resume()
     S.Release(s, "pause")
     Comms.ToAudience(s, "RESUME", { qid = s.qi, left = Tenths(left) })
     KHF.SendMessage("QuizPaused", s)
+    if s.closeOwed and s.state == "ANSWERING" then Close(s, false) end   -- everyone answered while paused (ALL-90)
     Host.OnQueueEmpty()   -- an auto-advance owed from before the pause (ALL-86)
     return true
 end
@@ -748,7 +771,7 @@ local ROUND = { STARTING = true, READING = true, ANSWERING = true, REVEAL = true
 -- send it again (players drop what they already have)
 local function Resend(s)
     if s.state == "STARTING" then
-        Comms.ToAudience(s, "START", s.out.START)
+        if s.qi == 0 then Comms.ToAudience(s, "START", s.out.START) end   -- not for a redo (ALL-93)
         if s.out.Q then Comms.ToAudience(s, "Q", s.out.Q) end
     elseif s.state == "REVEAL" or s.state == "BOARD" then
         if s.out.REVEAL then Comms.ToAudience(s, "REVEAL", s.out.REVEAL) end
@@ -779,17 +802,41 @@ local function Unlock(s)
     Host.OnQueueEmpty()   -- an auto-advance owed from before the lockdown (ALL-86)
 end
 
+-- The results (or the cancel) dropped with the queue by a lockdown: again once
+-- it lifts. The session is over, so these go by lastEnded (ALL-92).
+local function ResendEnd()
+    local e = lastEnded
+    if not e or not e.endOwed or Channels.Locked() then return end
+    e.endOwed = nil
+    local t = e.out.FINAL and "FINAL" or "CANCEL"
+    Comms.ToAudience(e, t, e.out[t])
+end
+
 function Host.OnLockdown(locked)
+    if not locked then ResendEnd() end
     local s = session
     if not Running(s) or s.loopback or not ROUND[s.state] then return end
     if locked then Lock(s) else Unlock(s) end
 end
 
 function Host.OnSendFailed(sid, kind)
+    local e = lastEnded
+    if e and e.id == sid and not e.loopback and kind == "lockdown" then
+        e.endOwed = true
+        ResendEnd()   -- the lockdown may already be over (this comes a frame late)
+        return
+    end
     local s = session
     if not Running(s) or s.id ~= sid or s.loopback then return end
     if kind == "lockdown" then
-        if not ROUND[s.state] then return end   -- the lobby waits by itself
+        if InLobby(s) then
+            -- a ROSTER (or LOBBY) dropped with the queue: Flush already cleared
+            -- it, so the whole list goes again once the lockdown lifts (ALL-94)
+            Roster.Touch(s.lobby.roster)
+            s.lobby.whoOwed = true
+            return
+        end
+        if not ROUND[s.state] then return end
         -- the lockdown may already be over (this comes a frame late)
         if Channels.Locked() then Lock(s) elseif not S.Held(s, "lock") then Resend(s) end
         return
@@ -805,13 +852,17 @@ function Host.OnQueueEmpty()
     local s = session
     if s and s.nextOwed and not NextState(s) then s.nextOwed = nil end   -- moved on meanwhile
     if s and s.nextOwed then Host.Next() end   -- Next clears it when it goes
+    if s and s.goOwed and Running(s) then GoWhenSent(s, s.goOwed) end   -- ALL-93
 end
 
 function Host.Cancel(reason)
     local s = session
     if not s then return end
     if Running(s) then
-        Comms.ToAudience(s, "CANCEL", { reason = reason or "cancelled" })
+        s.out = s.out or {}
+        s.out.CANCEL = { reason = reason or "cancelled" }   -- again after a lockdown (ALL-92)
+        Comms.ToAudience(s, "CANCEL", s.out.CANCEL)
+        lastEnded = s
         S.SetState(s, "CANCELLED")
         KHF.SendMessage("QuizEnded", s, reason or "cancelled")
     end

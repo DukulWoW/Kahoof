@@ -9,6 +9,7 @@
 --   Channels.ForAudience(audience) -> "INSTANCE_CHAT" | "RAID" | "PARTY" | "GUILD" | nil
 --   Channels.GroupKeys()           -> the player keys in your group, you included;
 --                                     second value: how many members are not known yet
+--   Channels.InGroupOnline(key)    -> true: that player is in your group and online
 --   Channels.Locked()              -> true while the game blocks addon messages
 --                                     (an encounter, Mythic+, a PvP match)
 --   Channels.CanSend()             -> true | false, "trial"
@@ -61,6 +62,18 @@ function Channels.GroupKeys()
         end
     end
     return out, unknown
+end
+
+-- A host gone quiet but still here and online is locked down (an encounter,
+-- a key, a PvP match), not lost (ALL-91)
+function Channels.InGroupOnline(key)
+    if not key or not IsInGroup() then return false end
+    local raid = IsInRaid()
+    for i = 1, raid and GetNumGroupMembers() or GetNumSubgroupMembers() do
+        local unit = (raid and "raid" or "party") .. i
+        if KHF.UnitKey(unit) == key then return UnitIsConnected(unit) and true or false end
+    end
+    return false
 end
 
 -- One value on Forever, (locked, reason) on Retail since 12.0.5

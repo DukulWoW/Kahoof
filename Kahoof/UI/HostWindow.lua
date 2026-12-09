@@ -92,7 +92,8 @@ local function Left(hs)
     local now = (hs.hold and hs.hold.at) or S.Now()
     if hs.state == "ANSWERING" and hs.openAt and hs.cur then return hs.cur.limit - (now - hs.openAt) end
     if hs.state == "READING" and hs.opts.read > 0 then return hs.opts.read - (now - hs.stateAt) end
-    if hs.state == "STARTING" then return S.START_DELAY - (now - hs.stateAt) end
+    -- the start's 3 s; not while GO waits for the queue, nor before a redo (ALL-93)
+    if hs.state == "STARTING" and hs.qi == 0 and not hs.goOwed then return S.START_DELAY - (now - hs.stateAt) end
     return nil
 end
 
@@ -173,7 +174,7 @@ local function DrawQuestion(hs)
         for pos in pairs(hs.next.correct) do marks[#marks + 1] = pos end
         table.sort(marks)
         for i, pos in ipairs(marks) do marks[i] = Marker(pos) end
-        text = string.format(st == "STARTING" and L["HW_FIRST"] or L["HW_NEXT"], KHF.EscapeText(hs.next.text))
+        text = string.format((st == "STARTING" and hs.qi == 0) and L["HW_FIRST"] or L["HW_NEXT"], KHF.EscapeText(hs.next.text))
         if #marks > 0 then text = text .. "  " .. table.concat(marks, " ") end
     elseif hs.qi < hs.count then
         local q = hs.quiz.questions[hs.qi + 1]
