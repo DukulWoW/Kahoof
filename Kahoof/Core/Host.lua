@@ -450,10 +450,11 @@ local Roster = KHF.Roster
 -- outside the group is not taken)
 local function InAudience(s, key)
     if s.audience ~= "group" then return true end   -- guild lobbies: ALL-15
-    for _, k in ipairs(Channels.GroupKeys()) do
+    local keys, unknown = Channels.GroupKeys()
+    for _, k in ipairs(keys) do
         if k == key then return true end
     end
-    return false
+    return unknown > 0   -- maybe the member still loading (ALL-89)
 end
 
 local function SendLobby(s)
@@ -513,7 +514,10 @@ function Host.OpenLobby(quiz, opts, o)
     s.audience, s.loopback = audience, false
     s.quiz, s.count = quiz, #quiz.questions
     s.opts = CleanOpts(opts)
-    s.lobby = { roster = Roster.New(KHF.Protocol.MAX_SLOTS), have = {}, lastRoster = 0, lastLobby = 0 }
+    -- I play too keeps the last slot for the host, so a full lobby never leaves
+    -- them out at Start (ALL-87, 2026-12-09)
+    local slots = KHF.Protocol.MAX_SLOTS - (s.opts.play and 1 or 0)
+    s.lobby = { roster = Roster.New(slots), have = {}, lastRoster = 0, lastLobby = 0 }
     session = s
     SendLobby(s)
     S.SetState(s, "LOBBY", { every = 1, fn = LobbyTick })
@@ -532,10 +536,11 @@ function Host.StartLobby()
     -- the host watches its own quiz (no slot, no answers), or plays it too
     -- (ALL-74: the last slot); the player side takes this START from the mirror
     local me = KHF.UnitKey("player")
-    if s.opts.play and #players < KHF.Protocol.MAX_SLOTS then players[#players + 1] = me end
+    local plays = s.opts.play and #players < KHF.Protocol.MAX_SLOTS   -- the kept slot (ALL-87)
+    if plays then players[#players + 1] = me end
     s.mirror = true
     KHF.Player.Leave()
-    KHF.Player.Expect(s.id, me, false, not s.opts.play)
+    KHF.Player.Expect(s.id, me, false, not plays)   -- no slot: the host watches
     Begin(s, players)
     return true
 end
@@ -601,7 +606,11 @@ local function OnGroupChanged()
         return
     end
     local inGroup = {}
-    for _, k in ipairs(Channels.GroupKeys()) do inGroup[k] = true end
+    local keys, unknown = Channels.GroupKeys()
+    for _, k in ipairs(keys) do inGroup[k] = true end
+    if InLobby(s) then s.lobby.askOwed = true end
+    -- a member still loading is not gone: wait for the next roster update (ALL-89)
+    if unknown > 0 then return end
     if InLobby(s) then
         local gone = false
         for _, key in ipairs(Roster.Keys(s.lobby.roster)) do
@@ -610,7 +619,6 @@ local function OnGroupChanged()
                 gone = true
             end
         end
-        s.lobby.askOwed = true
         if gone then RosterChanged(s) end
     else
         for slot, p in ipairs(s.players) do
@@ -701,6 +709,7 @@ function Host.Resume()
     S.Release(s, "pause")
     Comms.ToAudience(s, "RESUME", { qid = s.qi, left = Tenths(left) })
     KHF.SendMessage("QuizPaused", s)
+    Host.OnQueueEmpty()   -- an auto-advance owed from before the pause (ALL-86)
     return true
 end
 
@@ -767,6 +776,7 @@ local function Unlock(s)
     end
     KHF:Print(L["HOST_LOCK_OVER"])
     KHF.SendMessage("QuizPaused", s)
+    Host.OnQueueEmpty()   -- an auto-advance owed from before the lockdown (ALL-86)
 end
 
 function Host.OnLockdown(locked)
@@ -788,12 +798,13 @@ function Host.OnSendFailed(sid, kind)
     Host.Cancel("sendfail")
 end
 
+-- Also after Resume / Unlock. An owed auto-advance stays owed until Next really
+-- goes: still blocked (paused, locked, sending) = the next drain, Resume or Unlock
+-- tries again. The AUTO timer has already fired, so nothing else would (ALL-86).
 function Host.OnQueueEmpty()
     local s = session
-    if s and s.nextOwed then
-        s.nextOwed = nil
-        Host.Next()
-    end
+    if s and s.nextOwed and not NextState(s) then s.nextOwed = nil end   -- moved on meanwhile
+    if s and s.nextOwed then Host.Next() end   -- Next clears it when it goes
 end
 
 function Host.Cancel(reason)

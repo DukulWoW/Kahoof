@@ -400,9 +400,11 @@ local function OnGroupChanged()
     local s = session
     if not Live(s) or s.loopback or s.watch or s.aud == 2 then return end
     if not KHF.Channels.ForAudience("group") then return End(s, "nogroup") end
-    for _, k in ipairs(KHF.Channels.GroupKeys()) do
+    local keys, unknown = KHF.Channels.GroupKeys()
+    for _, k in ipairs(keys) do
         if k == s.host then return end
     end
+    if unknown > 0 then return end   -- the host may be a member still loading (ALL-89)
     End(s, "hostleft")
 end
 KHF.RegisterEvent("GROUP_ROSTER_UPDATE", OnGroupChanged)

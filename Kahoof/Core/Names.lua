@@ -13,7 +13,8 @@ local _, KHF = ...
 --------------------------------------------------------------------------------
 function KHF.UnitNameRealm(unit)
     local name, second = UnitName(unit)
-    if not name then return nil end
+    -- a member still loading is "Unknown": no name yet, never a key (ALL-89)
+    if not name or name == "" or name == (UNKNOWNOBJECT or "Unknown") then return nil end
     local ownRealm = GetNormalizedRealmName and GetNormalizedRealmName() or ""
     if KHF.IsForever then
         if second and second ~= "" then name = name .. " " .. second end

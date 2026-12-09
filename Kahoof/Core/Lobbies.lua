@@ -106,7 +106,10 @@ end
 -- A host who left your group (or you left it) takes their lobby along
 local function OnGroupChanged()
     local inGroup = {}
-    for _, k in ipairs(KHF.Channels.ForAudience("group") and KHF.Channels.GroupKeys() or {}) do inGroup[k] = true end
+    local keys, unknown = {}, 0
+    if KHF.Channels.ForAudience("group") then keys, unknown = KHF.Channels.GroupKeys() end
+    if unknown > 0 then return end   -- a host still loading is not gone (ALL-89)
+    for _, k in ipairs(keys) do inGroup[k] = true end
     local gone = false
     for host, e in pairs(list) do
         if e.aud ~= 2 and not inGroup[host] then

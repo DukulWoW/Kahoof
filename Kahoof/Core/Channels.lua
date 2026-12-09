@@ -7,7 +7,8 @@
 -- into a raid mid-quiz keeps playing. Never CHANNEL (Forever drops it).
 --
 --   Channels.ForAudience(audience) -> "INSTANCE_CHAT" | "RAID" | "PARTY" | "GUILD" | nil
---   Channels.GroupKeys()           -> the player keys in your group, you included
+--   Channels.GroupKeys()           -> the player keys in your group, you included;
+--                                     second value: how many members are not known yet
 --   Channels.Locked()              -> true while the game blocks addon messages
 --                                     (an encounter, Mythic+, a PvP match)
 --   Channels.CanSend()             -> true | false, "trial"
@@ -37,19 +38,29 @@ function Channels.ForAudience(audience)
     return nil
 end
 
+-- A member still loading (after a zone change or a join, when GROUP_ROSTER_UPDATE
+-- fires) has the name "Unknown": left out and counted, so no caller reads that
+-- member as gone (ALL-89, 2026-12-09). Callers skip departures while unknown > 0.
+local function AddUnit(out, unit)
+    local key = KHF.UnitKey(unit)   -- nil while the name is "Unknown"
+    if not key then return 1 end
+    out[#out + 1] = key
+    return 0
+end
+
 function Channels.GroupKeys()
-    local out = {}
+    local out, unknown = {}, 0
     if IsInRaid() then
         for i = 1, GetNumGroupMembers() do
-            out[#out + 1] = KHF.UnitKey("raid" .. i)   -- the raid units include you
+            unknown = unknown + AddUnit(out, "raid" .. i)   -- the raid units include you
         end
     else
-        out[1] = KHF.UnitKey("player")
+        unknown = unknown + AddUnit(out, "player")
         for i = 1, GetNumSubgroupMembers() do
-            out[#out + 1] = KHF.UnitKey("party" .. i)
+            unknown = unknown + AddUnit(out, "party" .. i)
         end
     end
-    return out
+    return out, unknown
 end
 
 -- One value on Forever, (locked, reason) on Retail since 12.0.5

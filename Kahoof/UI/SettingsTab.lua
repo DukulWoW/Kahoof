@@ -123,7 +123,9 @@ local function CloseSub()
     openSub.scroll:Hide()
     openSub = nil
     main.scroll:Show()
-    if KHF.GetSetting("mainTabKey") == "TAB_SETTINGS" then TabClickable(false) end
+    -- not from the page's OnHide: another tab was clicked and is being selected
+    -- (mainTabKey still says Settings then; ALL-88, 2026-12-09)
+    if tabPage:IsShown() and KHF.GetSetting("mainTabKey") == "TAB_SETTINGS" then TabClickable(false) end
     return true
 end
 
